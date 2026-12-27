@@ -1,0 +1,42 @@
+# ============================================================================
+# DevHub — External background scheduler for health checks.
+# ----------------------------------------------------------------------------
+# Vercel's Hobby (free) plan only allows once-a-day cron jobs, which is not
+# frequent enough for service monitoring. This GitHub Actions workflow runs on
+# a 5-minute schedule (the minimum GitHub allows) and pings the secured
+# /api/cron/health-checks endpoint, which performs the actual monitoring.
+#
+# SETUP (see docs/DEPLOYMENT.md):
+#   1. In your GitHub repo → Settings → Secrets and variables → Actions,
+#      add two repository secrets:
+#        - DEVHUB_URL         e.g. https://your-app.vercel.app
+#        - CRON_SECRET        the same value set in Vercel env vars
+#   2. Push this file. The Action runs automatically every 5 minutes.
+#
+# Alternative (1-minute cadence, no GitHub Actions): use https://cron-job.org
+# to GET  <DEVHUB_URL>/api/cron/health-checks  with header
+#   Authorization: Bearer <CRON_SECRET>
+# ============================================================================
+name: DevHub Health Monitor
+
+on:
+  schedule:
+    - cron: "*/5 * * * *" # every 5 minutes
+  workflow_dispatch: {} # allow manual runs from the Actions tab
+
+jobs:
+  health-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger health checks
+        run: |
+          if [ -z "${{ secrets.DEVHUB_URL }}" ]; then
+            echo "DEVHUB_URL secret not set — skipping."
+            exit 0
+          fi
+          code=$(curl -s -o /dev/null -w "%{http_code}" \
+            -X POST \
+            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+            "${{ secrets.DEVHUB_URL }}/api/cron/health-checks")
+          echo "Health-check endpoint responded with HTTP $code"
+          if [ "$code" -ge 400 ]; then exit 1; fi

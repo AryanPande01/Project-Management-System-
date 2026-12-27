@@ -1,0 +1,620 @@
+// ============================================================================
+// DevHub — Prisma Schema (PostgreSQL)
+// ----------------------------------------------------------------------------
+// This schema models the full domain: users, projects, features, issues,
+// milestones, GitHub repositories/commits/pull-requests, services, health
+// checks, incidents, deployments, notifications, activity feed, and AI
+// conversations.
+//
+// Design principles:
+//  - Every domain row is scoped to a `userId` so the app is multi-tenant ready.
+//  - GitHub access tokens live ONLY on the server in `GithubConnection`.
+//  - Enums encode the state machines described in the product spec.
+//  - Indexes are added for the hottest query paths (by user, by project, time).
+// ============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  // Single connection string keeps deployment friction to a minimum. On Neon,
+  // use the (unpooled) connection string — it handles both app queries and
+  // migrations reliably at portfolio scale. If you later hit connection limits
+  // under heavy serverless load, switch this to a pooled URL and add a
+  // `directUrl = env("DIRECT_URL")` line for migrations.
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// ENUMS — the state machines of the product
+// ---------------------------------------------------------------------------
+
+enum ProjectStatus {
+  PLANNING
+  DEVELOPMENT
+  DEPLOYED
+  MAINTENANCE
+  ARCHIVED
+}
+
+enum FeatureStatus {
+  PLANNED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum Priority {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum IssueType {
+  BUG
+  FEATURE
+  IMPROVEMENT
+  TASK
+  SECURITY
+}
+
+enum IssueStatus {
+  OPEN
+  IN_PROGRESS
+  BLOCKED
+  RESOLVED
+  CLOSED
+}
+
+enum MilestoneStatus {
+  UPCOMING
+  IN_PROGRESS
+  COMPLETED
+}
+
+enum ServiceType {
+  FRONTEND
+  BACKEND
+  DATABASE
+  WORKER
+  OTHER
+}
+
+enum ServiceHealth {
+  HEALTHY
+  DEGRADED
+  DOWN
+  UNKNOWN
+}
+
+enum IncidentStatus {
+  INVESTIGATING
+  IDENTIFIED
+  MONITORING
+  RESOLVED
+}
+
+enum IncidentSeverity {
+  MINOR
+  MAJOR
+  CRITICAL
+}
+
+enum DeploymentStatus {
+  QUEUED
+  BUILDING
+  DEPLOYING
+  SUCCESSFUL
+  FAILED
+  CANCELLED
+}
+
+enum NotificationType {
+  DEPLOYMENT
+  INCIDENT
+  GITHUB
+  PROJECT
+  AI
+  SYSTEM
+}
+
+enum ActivityType {
+  COMMIT
+  ISSUE
+  PULL_REQUEST
+  DEPLOYMENT
+  INCIDENT
+  FEATURE
+  MILESTONE
+  SERVICE
+  SYSTEM
+}
+
+enum ChatRole {
+  USER
+  ASSISTANT
+  SYSTEM
+}
+
+// ---------------------------------------------------------------------------
+// USERS & AUTH
+// ---------------------------------------------------------------------------
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String
+  passwordHash String
+  avatarUrl    String?
+  isDemo       Boolean  @default(false) // true for the seeded demo account
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  // User-level configuration (health interval, thresholds, AI prefs, etc.)
+  settings         UserSettings?
+  githubConnection GithubConnection?
+
+  projects      Project[]
+  services      Service[]
+  incidents     Incident[]
+  deployments   Deployment[]
+  notifications Notification[]
+  conversations AiConversation[]
+  activities    ActivityEvent[]
+
+  @@map("users")
+}
+
+model UserSettings {
+  id     String @id @default(cuid())
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Monitoring configuration
+  healthCheckIntervalSec Int @default(300) // 5 minutes
+  failureThreshold       Int @default(3) // consecutive failures before incident
+  recoveryThreshold      Int @default(2) // consecutive successes before resolve
+  degradedLatencyMs      Int @default(1500) // slow-but-up threshold
+
+  // Notification channel toggles
+  notifyIncidents   Boolean @default(true)
+  notifyDeployments Boolean @default(true)
+  notifyGithub      Boolean @default(true)
+  notifyAi          Boolean @default(false)
+
+  // Appearance / AI preferences
+  theme      String @default("system") // light | dark | system
+  aiProvider String @default("gemini")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("user_settings")
+}
+
+// Stores the server-side GitHub token. Tokens NEVER reach the browser.
+model GithubConnection {
+  id     String @id @default(cuid())
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  githubLogin  String?
+  githubUserId String?
+  avatarUrl    String?
+  scope        String?
+  // Either an OAuth access token or a Personal Access Token (PAT).
+  accessToken  String
+  tokenType    String   @default("oauth") // oauth | pat
+  connectedAt  DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@map("github_connections")
+}
+
+// ---------------------------------------------------------------------------
+// PROJECTS
+// ---------------------------------------------------------------------------
+
+model Project {
+  id          String        @id @default(cuid())
+  userId      String
+  user        User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name        String
+  slug        String
+  description String        @default("")
+  status      ProjectStatus @default(PLANNING)
+  techStack   String[] // e.g. ["Next.js", "PostgreSQL"]
+  color       String        @default("#6366f1") // accent for cards/icons
+
+  githubRepoUrl    String?
+  frontendUrl      String?
+  backendUrl       String?
+  documentationUrl String?
+  isDemo           Boolean @default(false)
+
+  // Live deployment status — the denormalized result of probing the project's
+  // public URL (frontendUrl, falling back to backendUrl). Refreshed by the
+  // monitoring cron and by the on-demand "Check live" button. Reuses the
+  // ServiceHealth enum so the existing <HealthDot> renders it with no changes.
+  liveStatus         ServiceHealth @default(UNKNOWN)
+  liveCheckedAt      DateTime?
+  liveResponseTimeMs Int?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  repository  Repository?
+  features    Feature[]
+  issues      Issue[]
+  milestones  Milestone[]
+  services    Service[]
+  deployments Deployment[]
+  incidents   Incident[]
+  activities  ActivityEvent[]
+
+  @@unique([userId, slug])
+  @@index([userId])
+  @@index([userId, status])
+  @@map("projects")
+}
+
+model Feature {
+  id          String        @id @default(cuid())
+  projectId   String
+  project     Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  title       String
+  description String        @default("")
+  priority    Priority      @default(MEDIUM)
+  status      FeatureStatus @default(PLANNED)
+  order       Int           @default(0)
+
+  relatedIssueId String?
+  completedAt    DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  milestoneId String?
+  milestone   Milestone? @relation(fields: [milestoneId], references: [id], onDelete: SetNull)
+
+  @@index([projectId])
+  @@index([projectId, status])
+  @@map("project_features")
+}
+
+model Issue {
+  id          String      @id @default(cuid())
+  projectId   String
+  project     Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  title       String
+  description String      @default("")
+  type        IssueType   @default(TASK)
+  priority    Priority    @default(MEDIUM)
+  status      IssueStatus @default(OPEN)
+  assignee    String?
+  labels      String[]
+
+  dueDate   DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  // GitHub synchronization tracking (avoids duplicate issue creation)
+  githubIssueNumber Int?
+  githubIssueUrl    String?
+  githubNodeId      String?
+  syncedAt          DateTime?
+
+  milestoneId String?
+  milestone   Milestone? @relation(fields: [milestoneId], references: [id], onDelete: SetNull)
+
+  @@index([projectId])
+  @@index([projectId, status])
+  @@index([githubIssueNumber])
+  @@map("project_issues")
+}
+
+model Milestone {
+  id          String          @id @default(cuid())
+  projectId   String
+  project     Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  title       String
+  description String          @default("")
+  status      MilestoneStatus @default(UPCOMING)
+  order       Int             @default(0)
+  dueDate     DateTime?
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  features Feature[]
+  issues   Issue[]
+
+  @@index([projectId])
+  @@map("project_milestones")
+}
+
+// ---------------------------------------------------------------------------
+// GITHUB DATA (cached from the GitHub API)
+// ---------------------------------------------------------------------------
+
+model Repository {
+  id        String  @id @default(cuid())
+  projectId String  @unique
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  githubId      BigInt?
+  fullName      String // owner/repo
+  name          String
+  owner         String
+  description   String  @default("")
+  defaultBranch String  @default("main")
+  htmlUrl       String
+  language      String?
+  stars         Int     @default(0)
+  forks         Int     @default(0)
+  openIssues    Int     @default(0)
+  watchers      Int     @default(0)
+  isPrivate     Boolean @default(false)
+
+  githubCreatedAt DateTime?
+  githubUpdatedAt DateTime?
+  lastSyncedAt    DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  commits      Commit[]
+  pullRequests PullRequest[]
+
+  @@index([fullName])
+  @@map("repositories")
+}
+
+model Commit {
+  id           String     @id @default(cuid())
+  repositoryId String
+  repository   Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+
+  sha        String
+  shortSha   String
+  message    String
+  authorName String
+  authorDate DateTime
+  htmlUrl    String
+  branch     String?
+
+  createdAt DateTime @default(now())
+
+  @@unique([repositoryId, sha])
+  @@index([repositoryId, authorDate])
+  @@map("commits")
+}
+
+model PullRequest {
+  id           String     @id @default(cuid())
+  repositoryId String
+  repository   Repository @relation(fields: [repositoryId], references: [id], onDelete: Cascade)
+
+  number    Int
+  title     String
+  state     String // open | closed
+  merged    Boolean  @default(false)
+  author    String
+  htmlUrl   String
+  headRef   String?
+  baseRef   String?
+  createdAt DateTime
+  updatedAt DateTime
+  mergedAt  DateTime?
+  closedAt  DateTime?
+
+  @@unique([repositoryId, number])
+  @@index([repositoryId, state])
+  @@map("pull_requests")
+}
+
+// ---------------------------------------------------------------------------
+// SERVICES & MONITORING
+// ---------------------------------------------------------------------------
+
+model Service {
+  id        String  @id @default(cuid())
+  userId    String
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  projectId String
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  name          String
+  type          ServiceType @default(BACKEND)
+  url           String
+  healthCheckUrl String?
+  environment   String      @default("production")
+  provider      String? // Vercel, Render, Railway, etc.
+  enabled       Boolean     @default(true)
+
+  // Denormalized current state for fast dashboard reads
+  currentHealth       ServiceHealth @default(UNKNOWN)
+  lastCheckedAt       DateTime?
+  lastResponseTimeMs  Int?
+  consecutiveFailures Int           @default(0)
+  consecutiveSuccesses Int          @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  healthChecks HealthCheck[]
+  incidents    Incident[]
+
+  @@index([userId])
+  @@index([projectId])
+  @@index([enabled])
+  @@map("services")
+}
+
+model HealthCheck {
+  id        String  @id @default(cuid())
+  serviceId String
+  service   Service @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
+  success        Boolean
+  statusCode     Int?
+  responseTimeMs Int?
+  error          String?
+  checkedAt      DateTime @default(now())
+
+  @@index([serviceId, checkedAt])
+  @@map("health_checks")
+}
+
+model Incident {
+  id        String  @id @default(cuid())
+  userId    String
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  serviceId String
+  service   Service @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  projectId String
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  title      String
+  status     IncidentStatus   @default(INVESTIGATING)
+  severity   IncidentSeverity @default(MAJOR)
+  startedAt  DateTime         @default(now())
+  resolvedAt DateTime?
+  durationSec Int? // filled when resolved
+
+  lastSuccessfulCheckAt DateTime?
+  aiAnalysis            String? // cached AI root-cause analysis
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  events IncidentEvent[]
+
+  @@index([userId])
+  @@index([serviceId, status])
+  @@index([projectId])
+  @@map("incidents")
+}
+
+model IncidentEvent {
+  id         String   @id @default(cuid())
+  incidentId String
+  incident   Incident @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+
+  message   String
+  status    IncidentStatus?
+  createdAt DateTime        @default(now())
+
+  @@index([incidentId, createdAt])
+  @@map("incident_events")
+}
+
+// ---------------------------------------------------------------------------
+// DEPLOYMENTS
+// ---------------------------------------------------------------------------
+
+model Deployment {
+  id        String  @id @default(cuid())
+  userId    String
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  projectId String
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  serviceName String
+  environment String           @default("production")
+  status      DeploymentStatus @default(QUEUED)
+  commitSha   String?
+  commitMessage String?
+  branch      String?
+  provider    String?
+
+  startedAt   DateTime  @default(now())
+  completedAt DateTime?
+  durationSec Int?
+
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([projectId, startedAt])
+  @@map("deployments")
+}
+
+// ---------------------------------------------------------------------------
+// NOTIFICATIONS
+// ---------------------------------------------------------------------------
+
+model Notification {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  type      NotificationType
+  title     String
+  message   String
+  read      Boolean          @default(false)
+  projectId String?
+  link      String?
+  createdAt DateTime         @default(now())
+
+  @@index([userId, read])
+  @@index([userId, createdAt])
+  @@map("notifications")
+}
+
+// ---------------------------------------------------------------------------
+// ACTIVITY FEED (unified timeline)
+// ---------------------------------------------------------------------------
+
+model ActivityEvent {
+  id        String  @id @default(cuid())
+  userId    String
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  projectId String?
+  project   Project? @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  type      ActivityType
+  title     String
+  detail    String?
+  meta      Json? // arbitrary structured payload (sha, url, etc.)
+  createdAt DateTime     @default(now())
+
+  @@index([userId, createdAt])
+  @@index([projectId, createdAt])
+  @@map("activity_events")
+}
+
+// ---------------------------------------------------------------------------
+// AI CONVERSATIONS
+// ---------------------------------------------------------------------------
+
+model AiConversation {
+  id        String  @id @default(cuid())
+  userId    String
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  projectId String? // null = cross-project / global assistant
+  title     String  @default("New conversation")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  messages AiMessage[]
+
+  @@index([userId, updatedAt])
+  @@map("ai_conversations")
+}
+
+model AiMessage {
+  id             String         @id @default(cuid())
+  conversationId String
+  conversation   AiConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  role      ChatRole
+  content   String
+  // Records which backend tools the assistant invoked to answer (for
+  // transparency: "Known information" vs "Inference").
+  toolsUsed String[]
+  createdAt DateTime @default(now())
+
+  @@index([conversationId, createdAt])
+  @@map("ai_messages")
+}
