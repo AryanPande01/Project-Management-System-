@@ -6,6 +6,12 @@
 
 Connect GitHub, track development, monitor deployed services, detect incidents, manage issues, and use AI to understand your projects — all in one polished dashboard.
 
+## 🚀 Live Demo
+
+**Frontend:** [View Live Application]([https://your-vercel-deployment.vercel.app](https://project-management-system-gamma-six.vercel.app))
+
+**Backend:** [Backend API]([https://your-backend-name.onrender.com](https://project-management-system-devhub.onrender.com))
+
 [![Next.js](https://img.shields.io/badge/Next.js-14-black)](https://nextjs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-blue)](https://www.typescriptlang.org/)
 [![Prisma](https://img.shields.io/badge/Prisma-5-2D3748)](https://www.prisma.io/)
