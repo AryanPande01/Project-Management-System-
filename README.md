@@ -23,12 +23,6 @@ Connect GitHub, track development, monitor deployed services, detect incidents, 
 
 ---
 
-> ### 👉 Just want to deploy it? See **[QUICKSTART.md](QUICKSTART.md)**
-> Create a free Postgres at [neon.tech](https://neon.tech), set `DATABASE_URL` +
-> a strong `JWT_SECRET`, deploy to Vercel, run `npm run db:seed` once, and sign in
-> with the sample account **`demo@devhub.dev` / `demodemo`** to check it.
-
----
 
 ## 📖 Table of Contents
 
@@ -77,7 +71,7 @@ The project was built to demonstrate strong full-stack software engineering: **b
 
 ## 🌐 Live Demo
 
-- **Live URL:** _add your Vercel URL here after deploying_
+- **Live URL:**[ _vercel link_](https://project-management-system-gamma-six.vercel.app)
 - **Sample login (to check the site):** email `demo@devhub.dev` · password `demodemo` (created by `npm run db:seed`). This is an intentional shared demo login; its sample workspace is disposable (re-seed anytime).
 - The sample workspace contains realistic projects, each with commits, issues, features, roadmaps, services with 24h of health-check history, deployments, incidents (including one active outage), notifications, and a working AI assistant.
 
