@@ -9,9 +9,8 @@ Connect GitHub, track development, monitor deployed services, detect incidents, 
 
 ## 🚀 Live Demo 
 
-**Frontend:** [View Live Application](https://project-management-system-gamma-six.vercel.app)
+**Frontend:** [View Live Application](https://project-management-system-devhub.onrender.com)
 
-**Backend:** [Backend API](https://project-management-system-devhub.onrender.com)
 
 [![Next.js](https://img.shields.io/badge/Next.js-14-black)](https://nextjs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-blue)](https://www.typescriptlang.org/)
@@ -71,7 +70,7 @@ The project was built to demonstrate strong full-stack software engineering: **b
 
 ## 🌐 Live Demo
 
-- **Live URL:**[ _vercel link_](https://project-management-system-gamma-six.vercel.app)
+- **Live URL:**[ Live_](https://project-management-system-devhub.onrender.com)
 - **Sample login (to check the site):** email `demo@devhub.dev` · password `demodemo` (created by `npm run db:seed`). This is an intentional shared demo login; its sample workspace is disposable (re-seed anytime).
 - The sample workspace contains realistic projects, each with commits, issues, features, roadmaps, services with 24h of health-check history, deployments, incidents (including one active outage), notifications, and a working AI assistant.
 
